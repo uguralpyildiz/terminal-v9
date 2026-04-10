@@ -3474,6 +3474,18 @@
       drawChart();
     });
 
+    let ecHoverData = { active: false, x: 0 };
+    ec.addEventListener('mousemove', (e) => {
+      const rect = ec.getBoundingClientRect();
+      ecHoverData.active = true;
+      ecHoverData.x = e.clientX - rect.left;
+      drawEquity();
+    });
+    ec.addEventListener('mouseleave', () => {
+      ecHoverData.active = false;
+      drawEquity();
+    });
+
     function drawEquity() {
       const W = ec.width, H = ec.height;
       if (!W || !H) return;
@@ -3502,6 +3514,39 @@
         ectx.strokeStyle = 'rgba(255,255,255,0.1)'; ectx.setLineDash([2, 3]); ectx.lineWidth = 1;
         ectx.beginPath(); ectx.moveTo(0, y); ectx.lineTo(W, y); ectx.stroke(); ectx.setLineDash([]);
       }
+
+      // Draw crosshair if hovered
+      if (ecHoverData.active && hist.length >= 2) {
+        // Find nearest point
+        const hoveredIndex = Math.min(hist.length - 1, Math.max(0, Math.round((ecHoverData.x / W) * (hist.length - 1))));
+        const hoveredX = px2(hoveredIndex);
+        const hoveredY = py2(hist[hoveredIndex]);
+
+        ectx.strokeStyle = 'rgba(255, 255, 255, 0.3)'; ectx.lineWidth = 1; ectx.setLineDash([2, 2]);
+        ectx.beginPath();
+        ectx.moveTo(hoveredX, 0); ectx.lineTo(hoveredX, H);
+        ectx.stroke(); ectx.setLineDash([]);
+
+        // Draw tooltip circle
+        ectx.fillStyle = '#000'; ectx.beginPath(); ectx.arc(hoveredX, hoveredY, 4, 0, Math.PI * 2); ectx.fill();
+        ectx.strokeStyle = '#38bdf8'; ectx.beginPath(); ectx.arc(hoveredX, hoveredY, 4, 0, Math.PI * 2); ectx.stroke();
+
+        // Tooltip text
+        const tooltipText = fpC(hist[hoveredIndex]);
+        ectx.font = '10px Space Mono';
+        const textWidth = ectx.measureText(tooltipText).width;
+        let textX = hoveredX + 8;
+        if (textX + textWidth + 8 > W) textX = hoveredX - textWidth - 8;
+        let textY = hoveredY - 8;
+        if (textY < 12) textY = hoveredY + 16;
+
+        ectx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+        ectx.fillRect(textX - 4, textY - 10, textWidth + 8, 14);
+        ectx.strokeStyle = 'rgba(255, 255, 255, 0.2)'; ectx.strokeRect(textX - 4, textY - 10, textWidth + 8, 14);
+        ectx.fillStyle = '#fff'; ectx.textAlign = 'left';
+        ectx.fillText(tooltipText, textX, textY);
+      }
+
       const last = hist[hist.length - 1];
       ectx.fillStyle = '#38bdf8'; ectx.font = 'bold 8px Space Mono'; ectx.textAlign = 'right';
       ectx.fillText(fpC(last), W - 3, py2(last) - 2);
@@ -3609,7 +3654,7 @@
       }
 
       if (!activeBet) {
-        S.tradeLogs.unshift({ type: 'skip', time: new Date().toLocaleTimeString(), reason: 'Bet yok' });
+        S.tradeLogs.unshift({ type: 'skip', time: new Date().toLocaleTimeString(), reason: 'Bet yok', outcome: outcome });
         S.tradeLogs = S.tradeLogs.slice(0, 60);
         save(); renderLog(); return;
       }
@@ -3617,7 +3662,8 @@
       const won = activeBet.dir === outcome;
       const winAmt = won ? activeBet.stake / activeBet.odds : 0;
       const pnl = won ? winAmt - activeBet.stake : -activeBet.stake;
-      S.balance += pnl;
+      // Stake is already deducted in placeBet, so we only add back the win amount
+      S.balance += winAmt;
       if (S.balance < 0) S.balance = 0;
       if (S.balance > S.peakBalance) S.peakBalance = S.balance;
       S.balanceHistory.push(S.balance);
@@ -3689,9 +3735,9 @@
       const timeRatio = Math.pow(sl / 300, 0.7); // Eğriyi sentiment lehine biraz daha uzun tutuyoruz
       let finalUpProb = (sentimentProb * timeRatio) + (pureDistanceProb * (1 - timeRatio));
 
-      // Minimum ve maksimum olasılık sınırları (Polymarket tarzı 1¢ - 99¢)
-      finalUpProb = Math.max(0.01, Math.min(0.99, finalUpProb));
-      const finalDnProb = 1 - finalUpProb;
+      // As per user request, hardcode odds to 0.50 (50/50)
+      finalUpProb = 0.50;
+      const finalDnProb = 0.50;
 
       // UI Güncelleme (Animasyonlu Odometer)
       const upEl = document.getElementById('aup');
@@ -3733,6 +3779,11 @@
       if (stake > S.balance) { showToast('Yetersiz bakiye.'); return; }
       const amm = window._amm || { up: 0.5, dn: 0.5 };
       const odds = dir === 'UP' ? amm.up : amm.dn;
+
+      // Deduct balance immediately
+      S.balance -= stake;
+      updateUI();
+
       activeBet = { dir, stake, odds };
       // Arkaplan güvenliği: bet'i localStorage'a da kaydet
       try {
@@ -3891,7 +3942,10 @@
       const c = document.getElementById('loglist');
       if (!S.tradeLogs.length) { c.innerHTML = '<div style="color:var(--dim);font-size:12px;padding:5px 0">Henüz işlem yok.</div>'; return; }
       c.innerHTML = S.tradeLogs.map(l => {
-        if (l.type === 'skip') return `<div class="le"><span class="lr lsk">SKIP</span><span style="color:var(--dim)">${l.reason}</span><span class="lt2">${l.time}</span></div>`;
+        if (l.type === 'skip') {
+          const outcomeStr = l.outcome ? `<span class="ld ${l.outcome === 'UP' ? 'up' : 'dn'}">${l.outcome}</span>` : '';
+          return `<div class="le"><span class="lr lsk">SKIP</span>${outcomeStr}<span style="color:var(--dim);margin-left:4px;">${l.reason}</span><span class="lt2">${l.time}</span></div>`;
+        }
         const wc = l.type === 'win' ? 'lw' : 'll', dc = l.dir === 'UP' ? 'up' : 'dn';
         return `<div class="le"><span class="lr ${wc}">${l.type.toUpperCase()}</span><span class="ld ${dc}">${l.dir}</span><span class="lpnl" style="color:${l.pnl >= 0 ? 'var(--green)' : 'var(--red)'}">${l.pnl >= 0 ? '+' : ''}${fpC(Math.abs(l.pnl))}</span><span style="color:var(--dim);font-size:8px">${fpC(l.balance)}</span><span class="lt2">${l.time}</span></div>`;
       }).join('');
