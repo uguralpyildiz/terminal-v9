@@ -2789,51 +2789,27 @@
       };
 
       // ── Direction decision ──
-      // Require: scoreRatio > 0.18, agreement > 0.52, stack >= 3/5
-      const THRESHOLD = 0.13;   // 0.18 çok katıydı
-      const AGREE_MIN = 0.48;   // 0.52 çok katıydı
-      const STACK_MIN = 2;       // 3 çok kısıtlıydı, BOS ranging'de 0 oluyordu
+      // Require: looser thresholds for brave AI
+      const THRESHOLD = 0.05;   // much lower
+      const AGREE_MIN = 0.45;   // much lower
+      const STACK_MIN = 1;       // much lower
 
       let dir = 'NEUTRAL';
       if (scoreRatio > THRESHOLD && agreement > AGREE_MIN && confirmCount >= STACK_MIN) {
         dir = score > 0 ? 'UP' : 'DOWN';
       }
 
-      // HTF override: if HTF strongly disagrees → force NEUTRAL
-      if (dir !== 'NEUTRAL' && htfDir !== 0) {
-        const htfDisagrees = (dir === 'UP' && htfDir < 0) || (dir === 'DOWN' && htfDir > 0);
-        if (htfDisagrees && Math.abs(htfBias) > 0.75) { // 0.5 çok katıydı
-          dir = 'NEUTRAL'; // HTF is the boss
-        }
-      }
+      // HTF override: removed to make AI braver
 
-      // CVD strong veto
-      const cvdVeto = (dir === 'UP' && cvd.bias < -0.12) || (dir === 'DOWN' && cvd.bias > 0.12);
-      if (cvdVeto) dir = 'NEUTRAL';
+      // CVD strong veto: removed to make AI braver
+      const cvdVeto = false;
 
-      // Low volatility filter (Chop Market / Sığ piyasa filtresi)
-      const lowVol = (atr / price * 100) < 0.04;
+      // Low volatility filter (Chop Market / Sığ piyasa filtresi): weakened significantly
+      const lowVol = (atr / price * 100) < 0.01;
       if (lowVol) dir = 'NEUTRAL'; // too quiet
 
       // Exhaustion logic (prevent stubbornly guessing the same direction)
-      let exhaustionPenalty = 0;
-      if (dir !== 'NEUTRAL' && S.aiDirHist && S.aiDirHist.length >= 2) {
-        let recentSame = 0;
-        // Count how many consecutive times the AI predicted this exact direction in previous cycles
-        for (let i = S.aiDirHist.length - 1; i >= 0; i--) {
-          if (S.aiDirHist[i] === dir) recentSame++;
-          else break;
-        }
-
-        // If it has predicted the same direction 3+ times consecutively in previous cycles
-        if (recentSame >= 3) {
-          if ((dir === 'UP' && rsiVal > 70) || (dir === 'DOWN' && rsiVal < 30)) exhaustionPenalty = 8;
-          if ((dir === 'UP' && cvd.accel < 0) || (dir === 'DOWN' && cvd.accel > 0)) exhaustionPenalty += 5;
-          if (exhaustionPenalty > 0) {
-            exhaustionPenalty = Math.min(15, exhaustionPenalty + (recentSame - 2) * 2);
-          }
-        }
-      }
+      let exhaustionPenalty = 0; // Disabled to make AI braver
 
       // ── Confidence ──
       const recentAcc = S.aiAcc.length > 3 ? S.aiAcc.slice(-10).reduce((a, b) => a + b, 0) / Math.min(S.aiAcc.length, 10) : 0.5;
@@ -2853,7 +2829,7 @@
         rat = '⏸ BEKLE: Yetersiz Volatilite (ATR düşük), Chop Market Filtresi Devrede';
       } else if (dir === 'NEUTRAL') {
         const why = [];
-        if (confirmCount < STACK_MIN) why.push(`stack ${confirmCount}/5 (min 3 gerekli)`);
+        if (confirmCount < STACK_MIN) why.push(`stack ${confirmCount}/5 (min ${STACK_MIN} gerekli)`);
         if (!htfAlign && htfDir !== 0) why.push('HTF yönü çelişiyor');
         if (cvdVeto) why.push('CVD akışı karşı yönde');
         if (!fakeoutClear) {
@@ -3103,24 +3079,16 @@
     function checkRisk() {
       const dd = S.peakBalance > 0 ? (S.peakBalance - S.balance) / S.peakBalance : 0;
       const ddPct = dd * 100;
-      const paused = dd > RISK.maxDrawdown || S.consecLoss >= RISK.maxConsecLoss;
+      const paused = false; // Never pause due to drawdown or consecutive losses
 
       S.riskPaused = paused;
       const alert = document.getElementById('riskAlert');
       if (alert) {
-        if (paused) {
-          let reason = '';
-          if (dd > RISK.maxDrawdown) reason = `⛔ DRAWDOWN %${ddPct.toFixed(1)} — Bot durduruldu`;
-          else if (S.consecLoss >= RISK.maxConsecLoss) reason = `⛔ ${S.consecLoss} ARDIŞIK KAYIP — Bot durduruldu`;
-          alert.textContent = reason;
-          alert.classList.add('show');
-        } else {
-          alert.textContent = `✓ Risk normal · DD:%${ddPct.toFixed(1)} · Cons.Loss:${S.consecLoss}`;
-          alert.className = 'show';
-          alert.style.background = '#001a00';
-          alert.style.borderColor = '#003300';
-          alert.style.color = '#22c55e';
-        }
+        alert.textContent = `✓ Risk limitsiz · DD:%${ddPct.toFixed(1)} · Cons.Loss:${S.consecLoss}`;
+        alert.className = 'show';
+        alert.style.background = '#001a00';
+        alert.style.borderColor = '#003300';
+        alert.style.color = '#22c55e';
       }
 
       // Update UI
@@ -3506,6 +3474,18 @@
       drawChart();
     });
 
+    let ecHoverData = { active: false, x: 0 };
+    ec.addEventListener('mousemove', (e) => {
+      const rect = ec.getBoundingClientRect();
+      ecHoverData.active = true;
+      ecHoverData.x = e.clientX - rect.left;
+      drawEquity();
+    });
+    ec.addEventListener('mouseleave', () => {
+      ecHoverData.active = false;
+      drawEquity();
+    });
+
     function drawEquity() {
       const W = ec.width, H = ec.height;
       if (!W || !H) return;
@@ -3534,6 +3514,39 @@
         ectx.strokeStyle = 'rgba(255,255,255,0.1)'; ectx.setLineDash([2, 3]); ectx.lineWidth = 1;
         ectx.beginPath(); ectx.moveTo(0, y); ectx.lineTo(W, y); ectx.stroke(); ectx.setLineDash([]);
       }
+
+      // Draw crosshair if hovered
+      if (ecHoverData.active && hist.length >= 2) {
+        // Find nearest point
+        const hoveredIndex = Math.min(hist.length - 1, Math.max(0, Math.round((ecHoverData.x / W) * (hist.length - 1))));
+        const hoveredX = px2(hoveredIndex);
+        const hoveredY = py2(hist[hoveredIndex]);
+
+        ectx.strokeStyle = 'rgba(255, 255, 255, 0.3)'; ectx.lineWidth = 1; ectx.setLineDash([2, 2]);
+        ectx.beginPath();
+        ectx.moveTo(hoveredX, 0); ectx.lineTo(hoveredX, H);
+        ectx.stroke(); ectx.setLineDash([]);
+
+        // Draw tooltip circle
+        ectx.fillStyle = '#000'; ectx.beginPath(); ectx.arc(hoveredX, hoveredY, 4, 0, Math.PI * 2); ectx.fill();
+        ectx.strokeStyle = '#38bdf8'; ectx.beginPath(); ectx.arc(hoveredX, hoveredY, 4, 0, Math.PI * 2); ectx.stroke();
+
+        // Tooltip text
+        const tooltipText = fpC(hist[hoveredIndex]);
+        ectx.font = '10px Space Mono';
+        const textWidth = ectx.measureText(tooltipText).width;
+        let textX = hoveredX + 8;
+        if (textX + textWidth + 8 > W) textX = hoveredX - textWidth - 8;
+        let textY = hoveredY - 8;
+        if (textY < 12) textY = hoveredY + 16;
+
+        ectx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+        ectx.fillRect(textX - 4, textY - 10, textWidth + 8, 14);
+        ectx.strokeStyle = 'rgba(255, 255, 255, 0.2)'; ectx.strokeRect(textX - 4, textY - 10, textWidth + 8, 14);
+        ectx.fillStyle = '#fff'; ectx.textAlign = 'left';
+        ectx.fillText(tooltipText, textX, textY);
+      }
+
       const last = hist[hist.length - 1];
       ectx.fillStyle = '#38bdf8'; ectx.font = 'bold 8px Space Mono'; ectx.textAlign = 'right';
       ectx.fillText(fpC(last), W - 3, py2(last) - 2);
@@ -3641,7 +3654,7 @@
       }
 
       if (!activeBet) {
-        S.tradeLogs.unshift({ type: 'skip', time: new Date().toLocaleTimeString(), reason: 'Bet yok' });
+        S.tradeLogs.unshift({ type: 'skip', time: new Date().toLocaleTimeString(), reason: 'Bet yok', outcome: outcome });
         S.tradeLogs = S.tradeLogs.slice(0, 60);
         save(); renderLog(); return;
       }
@@ -3649,7 +3662,8 @@
       const won = activeBet.dir === outcome;
       const winAmt = won ? activeBet.stake / activeBet.odds : 0;
       const pnl = won ? winAmt - activeBet.stake : -activeBet.stake;
-      S.balance += pnl;
+      // Stake is already deducted in placeBet, so we only add back the win amount
+      S.balance += winAmt;
       if (S.balance < 0) S.balance = 0;
       if (S.balance > S.peakBalance) S.peakBalance = S.balance;
       S.balanceHistory.push(S.balance);
@@ -3721,9 +3735,9 @@
       const timeRatio = Math.pow(sl / 300, 0.7); // Eğriyi sentiment lehine biraz daha uzun tutuyoruz
       let finalUpProb = (sentimentProb * timeRatio) + (pureDistanceProb * (1 - timeRatio));
 
-      // Minimum ve maksimum olasılık sınırları (Polymarket tarzı 1¢ - 99¢)
-      finalUpProb = Math.max(0.01, Math.min(0.99, finalUpProb));
-      const finalDnProb = 1 - finalUpProb;
+      // As per user request, hardcode odds to 0.50 (50/50)
+      finalUpProb = 0.50;
+      const finalDnProb = 0.50;
 
       // UI Güncelleme (Animasyonlu Odometer)
       const upEl = document.getElementById('aup');
@@ -3765,6 +3779,11 @@
       if (stake > S.balance) { showToast('Yetersiz bakiye.'); return; }
       const amm = window._amm || { up: 0.5, dn: 0.5 };
       const odds = dir === 'UP' ? amm.up : amm.dn;
+
+      // Deduct balance immediately
+      S.balance -= stake;
+      updateUI();
+
       activeBet = { dir, stake, odds };
       // Arkaplan güvenliği: bet'i localStorage'a da kaydet
       try {
@@ -3848,23 +3867,8 @@
 
       // CVD veto slightly relaxed
       const cvdData = getCVDStats();
-      if (ai.dir === 'UP' && cvdData.bias < -0.15) {
-        document.getElementById('snipbox').textContent = `🚫 CVD veto: satış baskısı %${(-cvdData.bias * 100).toFixed(0)}`;
-        return;
-      }
-      if (ai.dir === 'DOWN' && cvdData.bias > 0.15) {
-        document.getElementById('snipbox').textContent = `🚫 CVD veto: alım baskısı %${(cvdData.bias * 100).toFixed(0)}`;
-        return;
-      }
 
       // HTF veto relaxed
-      if (ai.htf4h?.dir !== 0) {
-        const htfConflict = (ai.dir === 'UP' && ai.htf4h.dir < 0) || (ai.dir === 'DOWN' && ai.htf4h.dir > 0);
-        if (htfConflict && Math.abs(ai.htfBias || 0) > 0.9) {
-          document.getElementById('snipbox').textContent = `⚠ 4H HTF çok güçlü ters yönde (${ai.htf4h.label}) — skip`;
-          return;
-        }
-      }
 
       const gap = price - cycS.ptb;
       const absGap = Math.abs(gap);
@@ -3873,23 +3877,10 @@
 
       const th = RISK.confThresholds;
 
-      if (sl > 240) {
-        // sniper window
-        const goodForUp = ai.dir === 'UP' && gap <= 8;
-        const goodForDown = ai.dir === 'DOWN' && gap >= -8;
-        if (goodForUp || goodForDown) {
-          if (ai.conf >= th.sniper) { go = true; entryReason = 'sniper'; }
-        }
-        if (ai.conf >= th.highConf && absGap < 20) { go = true; entryReason = 'high-conf'; }
-      } else if (sl > 120) {
-        // normal window
-        if (absGap < 15 && ai.conf >= th.sniper) { go = true; entryReason = 'normal'; }
-        if (ai.conf >= th.confOverride) { go = true; entryReason = 'conf-override'; }
-      } else if (sl > 30) {
-        if (ai.conf >= th.market) { go = true; entryReason = 'market-order'; }
-      } else if (sl > 10) {
-        // last chance window
-        if (ai.conf >= th.market + 6) { go = true; entryReason = 'last-chance'; }
+      // Allow entries at any time during the cycle, making the bot significantly more aggressive
+      if (sl > 10) {
+        if (ai.conf >= th.market) { go = true; entryReason = 'aggressive-market-order'; }
+        if (ai.conf >= th.sniper) { go = true; entryReason = 'aggressive-sniper'; }
       }
 
       if (go) {
@@ -3951,7 +3942,10 @@
       const c = document.getElementById('loglist');
       if (!S.tradeLogs.length) { c.innerHTML = '<div style="color:var(--dim);font-size:12px;padding:5px 0">Henüz işlem yok.</div>'; return; }
       c.innerHTML = S.tradeLogs.map(l => {
-        if (l.type === 'skip') return `<div class="le"><span class="lr lsk">SKIP</span><span style="color:var(--dim)">${l.reason}</span><span class="lt2">${l.time}</span></div>`;
+        if (l.type === 'skip') {
+          const outcomeStr = l.outcome ? `<span class="ld ${l.outcome === 'UP' ? 'up' : 'dn'}">${l.outcome}</span>` : '';
+          return `<div class="le"><span class="lr lsk">SKIP</span>${outcomeStr}<span style="color:var(--dim);margin-left:4px;">${l.reason}</span><span class="lt2">${l.time}</span></div>`;
+        }
         const wc = l.type === 'win' ? 'lw' : 'll', dc = l.dir === 'UP' ? 'up' : 'dn';
         return `<div class="le"><span class="lr ${wc}">${l.type.toUpperCase()}</span><span class="ld ${dc}">${l.dir}</span><span class="lpnl" style="color:${l.pnl >= 0 ? 'var(--green)' : 'var(--red)'}">${l.pnl >= 0 ? '+' : ''}${fpC(Math.abs(l.pnl))}</span><span style="color:var(--dim);font-size:8px">${fpC(l.balance)}</span><span class="lt2">${l.time}</span></div>`;
       }).join('');
