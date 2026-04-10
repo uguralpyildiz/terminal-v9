@@ -3735,9 +3735,9 @@
       const timeRatio = Math.pow(sl / 300, 0.7); // Eğriyi sentiment lehine biraz daha uzun tutuyoruz
       let finalUpProb = (sentimentProb * timeRatio) + (pureDistanceProb * (1 - timeRatio));
 
-      // As per user request, hardcode odds to 0.50 (50/50)
-      finalUpProb = 0.50;
-      const finalDnProb = 0.50;
+      // Minimum ve maksimum olasılık sınırları (Polymarket tarzı 1¢ - 99¢)
+      finalUpProb = Math.max(0.01, Math.min(0.99, finalUpProb));
+      const finalDnProb = 1 - finalUpProb;
 
       // UI Güncelleme (Animasyonlu Odometer)
       const upEl = document.getElementById('aup');
