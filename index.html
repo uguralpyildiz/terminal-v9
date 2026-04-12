@@ -3695,45 +3695,49 @@
     // AMM (Polymarket Simulated Order Book Skew)
     // ═══════════════════════════════════════════════════════
     function updateAMM(gap, sl) {
-      // 1. Time Decay (Zaman daraldıkça oranların fiyata duyarlılığı artar)
-      const td = 1 - (sl / 300) * 0.4;
+      // 1. Volatiliteye Bağlı Spread ve Mesafe Çarpanı
+      // Fiyatın hareketine ne kadar alan kaldı?
+      const atr = atrCalc(candles.map(c => c.h), candles.map(c => c.l), candles.map(c => c.c), 14);
+      const atr5m = atr > 0 ? atr : price * 0.001;
 
-      // 2. Saf Mesafe Olasılığı (Eski mantık - fiyat ne kadar uzakta)
-      const norm = gap / (price * 0.0008 + 0.01);
-      const pureDistanceProb = sigmoid(norm * td * 0.6);
+      // Gap'i volatiliteye bölerek standardize edelim (Z-Score benzeri)
+      const normGap = gap / (atr5m * 1.5 + 0.01);
 
-      // 3. Market Sentiment (Talep Kayması / Skew)
-      // AI'ın mevcut analizini alarak piyasa inancını (implied probability) çıkarıyoruz
+      // 2. Zaman Azalması (Time Decay - Theta)
+      // Süre azaldıkça fiyatın hedefe gitme/dönme ihtimali katlanarak zorlaşır.
+      const timeRatio = sl / 300; // 1.0 (başlangıç) -> 0.0 (bitiş)
+      // Exponential decay: Son saniyelerde fiyat uzaksa olasılık sıfıra yaklaşmalı
+      const timeDecayFactor = Math.pow(timeRatio, 1.2);
+
+      // Mesafe Olasılığı: Süre azaldıkça normGap'in etkisi devasa büyür.
+      const pureDistanceProb = sigmoid(normGap / (timeDecayFactor + 0.05));
+
+      // 3. Market Sentiment (Talep Kayması / Orderbook Skew)
       const ai = getCachedAI();
-      let skew = 0; // -1 to 1 (Negatif: DOWN talebi, Pozitif: UP talebi)
-
+      let skew = 0;
       if (ai) {
-        // CVD (Alım/Satım Hacmi) Çok büyük bir etken
         const cvdBias = ai.cvd ? ai.cvd.bias : 0;
-
-        // HTF Trend Yönü
         const htfBias = ai.htfBias || 0;
+        const confNorm = ai.dir === 'UP' ? (ai.conf - 50) / 40 : ai.dir === 'DOWN' ? -(ai.conf - 50) / 40 : 0;
 
-        // AI'ın genel güven skoru (50 nötr, 90 kesin)
-        const confNorm = ai.dir === 'UP' ? (ai.conf - 50) / 50 : ai.dir === 'DOWN' ? -(ai.conf - 50) / 50 : 0;
-
-        // Sentiment'i harmanla (Polymarket halkının tahmini eğilimi)
-        skew = (cvdBias * 1.5) + (htfBias * 0.4) + (confNorm * 0.8);
-
-        // Limit skew between -1.2 and 1.2
-        skew = Math.max(-1.2, Math.min(1.2, skew));
+        // Polymarket balina/hacim etkisi: CVD ve trend çok daha dominant
+        skew = (cvdBias * 2.0) + (htfBias * 0.8) + (confNorm * 1.2);
+        skew = Math.max(-2.0, Math.min(2.0, skew));
       }
+      const sentimentProb = sigmoid(skew);
 
-      // 4. Skew'i olasılığa çevir (sigmoid)
-      // Eğer skew 1.0 ise, %73 ihtimalle insanlar UP'a basıyor demektir.
-      const sentimentProb = sigmoid(skew * 1.5);
+      // 4. Ağırlıklı Oran Harmanlama
+      // Maçın başında (sl=300) piyasa beklentisi (sentiment) ağır basar.
+      // Sona yaklaştıkça (sl<60) gerçek skor (fiyat farkı) tamamen domine eder.
+      const sentimentWeight = Math.min(0.8, timeRatio * 1.2);
+      let finalUpProb = (sentimentProb * sentimentWeight) + (pureDistanceProb * (1 - sentimentWeight));
 
-      // 5. Nihai İhtimal Hesaplaması (Implied Probability)
-      // Döngü başlarken (sl=300) ağırlık tamamen sentiment'tedir.
-      // Zaman azaldıkça (sl=0) ağırlık fiyatın hedefe ulaşıp ulaşmadığına (distance) geçer.
-      // Polymarket asimetrik açılışı: başlarda skew çok daha dominant.
-      const timeRatio = Math.pow(sl / 300, 0.7); // Eğriyi sentiment lehine biraz daha uzun tutuyoruz
-      let finalUpProb = (sentimentProb * timeRatio) + (pureDistanceProb * (1 - timeRatio));
+      // 5. Polymarket Uç Değer Simülasyonu (Sıfırlanma / Yüzlenme)
+      // Son 30 saniyede fiyat aşırı uzaksa artık dönüş ihtimali %1'e çakılır.
+      if (sl < 30) {
+         if (gap > atr5m * 0.5) finalUpProb = Math.max(0.95, finalUpProb); // Kesin UP
+         else if (gap < -atr5m * 0.5) finalUpProb = Math.min(0.05, finalUpProb); // Kesin DOWN
+      }
 
       // Minimum ve maksimum olasılık sınırları (Polymarket tarzı 1¢ - 99¢)
       finalUpProb = Math.max(0.01, Math.min(0.99, finalUpProb));
